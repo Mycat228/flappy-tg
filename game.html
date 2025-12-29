@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Flappy Bird TWA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+
+<!-- Telegram Web App API -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+<style>
+html, body {
+    margin: 0;
+    padding: 0;
+    background: #020617;
+    font-family: Arial, sans-serif;
+    color: #fff;
+    overflow: hidden;
+    touch-action: manipulation;
+    user-select: none;
+}
+
+canvas {
+    display: block;
+    background: linear-gradient(#38bdf8, #e0f2fe);
+    width: 100vw;
+    height: 100vh;
+}
+
+.screen {
+    position: absolute;
+    inset: 0;
+    display: none;
+    justify-content: center;
+    align-items: center;
+    flex-direction: column;
+    background: rgba(15, 23, 42, 0.85);
+}
+
+.screen.active { display: flex; }
+
+button {
+    background: #22c55e;
+    border: none;
+    color: #fff;
+    padding: 14px 28px;
+    margin: 6px;
+    font-size: 18px;
+    border-radius: 14px;
+}
+
+button.secondary { background: #3b82f6; }
+
+#hud {
+    position: absolute;
+    top: 10px;
+    width: 100%;
+    text-align: center;
+    font-size: 28px;
+    font-weight: bold;
+}
+
+#coins {
+    position: absolute;
+    top: 10px;
+    right: 16px;
+    font-size: 18px;
+}
+
+.skin {
+    background: #020617;
+    padding: 12px;
+    margin: 8px;
+    border-radius: 12px;
+    width: 220px;
+    text-align: center;
+}
+</style>
+</head>
+
+<body>
+
+<canvas id="game"></canvas>
+<div id="hud">0</div>
+<div id="coins">🪙 0</div>
+
+<div id="menu" class="screen active">
+    <h1>Flappy Bird</h1>
+    <p>Рекорд: <span id="bestScore">0</span></p>
+    <button onclick="startGame()">Старт</button>
+    <button class="secondary" onclick="openShop()">Магазин</button>
+</div>
+
+<div id="gameover" class="screen">
+    <h1>Game Over</h1>
+    <p>Счёт: <span id="finalScore">0</span></p>
+    <p>Рекорд: <span id="finalBest">0</span></p>
+    <button onclick="startGame()">Повторить</button>
+    <button class="secondary" onclick="openMenu()">В меню</button>
+</div>
+
+<div id="shop" class="screen">
+    <h1>Магазин</h1>
+    <div id="skins"></div>
+    <button class="secondary" onclick="openMenu()">Назад</button>
+</div>
+
+<script>
+// ================= TELEGRAM INIT =================
+const tg = window.Telegram?.WebApp;
+
+if (tg) {
+    tg.ready();
+    tg.expand();
+    tg.disableVerticalSwipes();
+}
+
+// ================= CANVAS =================
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ================= STORAGE =================
+let bestScore = Number(localStorage.getItem("bestScore")) || 0;
+let coins = Number(localStorage.getItem("coins")) || 0;
+let ownedSkins = JSON.parse(localStorage.getItem("ownedSkins")) || ["classic"];
+let selectedSkin = localStorage.getItem("selectedSkin") || "classic";
+
+// ================= UI =================
+const hud = document.getElementById("hud");
+const coinsUI = document.getElementById("coins");
+
+function showScreen(id) {
+    document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+    if (id) document.getElementById(id).classList.add("active");
+
+    if (tg) {
+        if (id === "menu") tg.BackButton.hide();
+        else {
+            tg.BackButton.show();
+            tg.BackButton.onClick(openMenu);
+        }
+    }
+}
+
+// ================= GAME =================
+const skins = {
+    classic: { color: "#facc15", price: 0 },
+    red: { color: "#ef4444", price: 50 },
+    gold: { color: "#f59e0b", price: 150 }
+};
+
+let gameState = "menu";
+let bird = null;
+let pipes = [];
+let score = 0;
+let lastTime = 0;
+
+const gravity = 1400;
+const jumpForce = -420;
+const pipeWidth = 70;
+const gapHeight = 180;
+const pipeSpeed = 220;
+
+// ================= GAME FLOW =================
+function initGame() {
+    bird = {
+        x: canvas.width * 0.3,
+        y: canvas.height / 2,
+        vy: 0,
+        radius: 18,
+        rotation: 0
+    };
+    pipes = [];
+    score = 0;
+}
+
+function startGame() {
+    initGame();
+    gameState = "game";
+    hud.style.display = "block";
+    showScreen(null);
+}
+
+function openMenu() {
+    gameState = "menu";
+    bird = null;
+    hud.style.display = "none";
+    document.getElementById("bestScore").textContent = bestScore;
+    showScreen("menu");
+}
+
+function gameOver() {
+    if (gameState !== "game") return;
+    gameState = "over";
+    bird = null;
+    hud.style.display = "none";
+
+    if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("bestScore", bestScore);
+    }
+
+    coins += Math.floor(score / 2);
+    localStorage.setItem("coins", coins);
+
+    document.getElementById("finalScore").textContent = score;
+    document.getElementById("finalBest").textContent = bestScore;
+    showScreen("gameover");
+}
+
+// ================= INPUT (TAP ONLY) =================
+canvas.addEventListener("pointerdown", () => {
+    if (gameState === "game" && bird) bird.vy = jumpForce;
+});
+
+// ================= UPDATE =================
+function update(dt) {
+    if (gameState !== "game" || !bird) return;
+
+    bird.vy += gravity * dt;
+    bird.y += bird.vy * dt;
+    bird.rotation = Math.min(Math.PI / 2, bird.vy / 500);
+
+    if (!pipes.length || pipes.at(-1).x < canvas.width - 300) {
+        pipes.push({
+            x: canvas.width,
+            gapY: 150 + Math.random() * (canvas.height - 300),
+            passed: false
+        });
+    }
+
+    for (let p of pipes) {
+        p.x -= pipeSpeed * dt;
+
+        if (!p.passed && p.x + pipeWidth < bird.x) {
+            p.passed = true;
+            score++;
+        }
+
+        if (
+            bird.x + bird.radius > p.x &&
+            bird.x - bird.radius < p.x + pipeWidth &&
+            (bird.y - bird.radius < p.gapY - gapHeight / 2 ||
+             bird.y + bird.radius > p.gapY + gapHeight / 2)
+        ) {
+            gameOver();
+            return;
+        }
+    }
+
+    pipes = pipes.filter(p => p.x + pipeWidth > 0);
+
+    if (bird.y + bird.radius > canvas.height) {
+        gameOver();
+        return;
+    }
+}
+
+// ================= DRAW =================
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!bird) return;
+
+    ctx.fillStyle = "#16a34a";
+    pipes.forEach(p => {
+        ctx.fillRect(p.x, 0, pipeWidth, p.gapY - gapHeight / 2);
+        ctx.fillRect(p.x, p.gapY + gapHeight / 2, pipeWidth, canvas.height);
+    });
+
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rotation);
+    ctx.fillStyle = skins[selectedSkin].color;
+    ctx.beginPath();
+    ctx.arc(0, 0, bird.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    hud.textContent = score;
+    coinsUI.textContent = "🪙 " + coins;
+}
+
+// ================= LOOP =================
+function loop(time) {
+    const dt = (time - lastTime) / 1000;
+    lastTime = time;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+}
+
+openMenu();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
